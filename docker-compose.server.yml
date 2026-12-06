@@ -1,0 +1,30 @@
+name: project-manager-backend
+
+services:
+  project-manager:
+    image: ghcr.io/mjerta/project-manager-backend:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      args:
+        PORT: ${PORT:-8080}
+    container_name: project-manager-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PORT: ${PORT:-8080}
+      SERVER_PORT: ${PORT:-8080}
+      PROJECT_MANAGER_PORT: ${PORT:-8080}
+      POSTGRES_HOST: project-manager-db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-pm_project_manager}
+      POSTGRES_USER: ${POSTGRES_USER:-pm_project_manager}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--Xms64m -Xmx256m -XX:MaxMetaspaceSize=128m}
+    networks:
+      - nginx-network
+    mem_limit: 512m
+
+networks:
+  nginx-network:
+    external: true

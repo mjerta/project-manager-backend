@@ -1,74 +1,77 @@
-name: Deploy
+name: Spring Boot CI/CD
 
 on:
+  pull_request:
+    branches: [main]
   push:
-    branches:
-      - main
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  PROJECT: ${{ vars.DEPLOY_PROJECT || github.event.repository.name }}
+  IMAGE: ghcr.io/${{ github.repository_owner }}/${{ vars.DEPLOY_PROJECT || github.event.repository.name }}
+  IMAGE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'main' }}
 
 jobs:
-  deploy-production:
-
-    if: github.ref == 'refs/heads/main'
+  build:
+    name: Build Spring Boot Java 21 image
     runs-on: ubuntu-latest
     steps:
-      - name: Check out code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
         with:
-          fetch-depth: 0
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Amazon Corretto JDK 21
-        uses: actions/setup-java@v4
+      - name: Generate image tags
+        id: meta
+        uses: docker/metadata-action@v5
         with:
-          distribution: "corretto"
-          java-version: "21"
-          cache: 'maven'
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=sha
+            type=ref,event=pr
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
 
-
-
-      - name: Bump version and push tag
-        id: tag_version
-        uses: mathieudutour/github-tag-action@v6.2
+      - name: Build and verify image
+        uses: docker/build-push-action@v6
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          default_bump: patch
-          fetch_all_tags: true
-          custom_release_rules: |
-            breaking:major,
-            feature:minor,
-            feat:minor,
-            fix:patch,
-            perf:patch
+          context: .
+          build-args: PORT=${{ vars.DEPLOY_PORT || '8080' }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
-      - name: Create a GitHub Release
-        uses: softprops/action-gh-release@v2
+  deploy:
+    name: Deploy on ThinkCentre
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull and start image on remote
+        uses: appleboy/ssh-action@v1
         with:
-          tag_name: ${{ steps.tag_version.outputs.new_tag }}
-          name: Release ${{ steps.tag_version.outputs.new_tag }}
-          body: ${{ steps.tag_version.outputs.changelog }}
-          generate_release_notes: true # Automatically lists your commits
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-
-      - name: Run Maven Tests
-        run: mvn clean test
-
-      - name: Deploy to Production via SSH
-        uses: appleboy/ssh-action@master
-        with:
-          host: ${{ secrets.HOST }}
-          username: ${{ secrets.USERNAME }}
+          host: ${{ secrets.REMOTE_HOST }}
+          username: ${{ secrets.REMOTE_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.REMOTE_PORT || '22' }}
           script: |
-            cd /var/www/project-manager-backend/
-            git checkout main
-            git pull origin main
-            cd /opt/docker-setups/maven/
-            
-            export APP_VERSION=${{ steps.tag_version.outputs.new_tag }}
-            
-            APP_VERSION=$APP_VERSION docker compose up --build -d --remove-orphans project-manager-production
-            
-            sleep 10
-            docker exec nginx-nginx-1 nginx -t && docker exec nginx-nginx-1 nginx -s reload
-            echo "Production deployed [Version: $APP_VERSION] at $(date)" >> /var/log/github-actions
+            set -euo pipefail
+            "/opt/docker-setups/apps/${{ env.PROJECT }}/deploy-update.sh" "${{ env.PROJECT }}" "${{ env.IMAGE_TAG }}" "${{ vars.DEPLOY_PORT || '8080' }}"
