@@ -26,6 +26,7 @@ public class TasksMapper {
     Task task = new Task();
     task.setId(dto.getId());
     task.setName(dto.getName());
+    task.setDescription(dto.getDescription());
     task.setProject(projectService.getProjectById(dto.getProjectId()));
     task.setStatus(statusService.getStatusById(dto.getStatusId()));
     return task;
